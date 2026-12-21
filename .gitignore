@@ -26,3 +26,6 @@ app/debug/
 # Local test & temp outputs
 /tmp/
 *.log
+
+# Local WorkBuddy workspace data
+.workbuddy/
