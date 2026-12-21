@@ -1,0 +1,3 @@
+-keep class com.clean.twitterdownload.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

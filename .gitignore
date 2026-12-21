@@ -1,0 +1,28 @@
+# Android project ignores
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# App modules build
+app/build/
+app/release/
+app/debug/
+
+# Keystore files (never commit signing keys)
+*.jks
+*.keystore
+
+# Local test & temp outputs
+/tmp/
+*.log
