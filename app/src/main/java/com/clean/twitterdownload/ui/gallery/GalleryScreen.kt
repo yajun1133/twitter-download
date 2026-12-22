@@ -76,7 +76,7 @@ fun GalleryScreen(
     onClearAllRecords: () -> Unit
 ) {
     val context = LocalContext.current
-    val filters = listOf("全部", "X", "Instagram", "Reddit")
+    val filters = listOf("全部", "X", "INS", "Threads", "Reddit")
     var selectedFilter by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val scrolled by remember {
@@ -110,7 +110,8 @@ fun GalleryScreen(
         when (selectedFilter) {
             1 -> historyItems.filter { it.platform == SocialPlatform.X }
             2 -> historyItems.filter { it.platform == SocialPlatform.INSTAGRAM }
-            3 -> historyItems.filter { it.platform == SocialPlatform.REDDIT }
+            3 -> historyItems.filter { it.platform == SocialPlatform.THREADS }
+            4 -> historyItems.filter { it.platform == SocialPlatform.REDDIT }
             else -> historyItems
         }
     }

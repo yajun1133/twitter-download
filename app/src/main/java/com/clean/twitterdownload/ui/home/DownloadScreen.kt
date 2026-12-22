@@ -158,7 +158,7 @@ fun DownloadScreen(
                             Box(Modifier.weight(1f)) {
                                 if (urlInput.isEmpty()) {
                                     Text(
-                                        text = "支持 X (Twitter) / Instagram / Reddit 链接...",
+                                        text = "支持 X / INS / Threads / Reddit 链接...",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Ink.tertiary,
                                         maxLines = 1,
@@ -400,7 +400,7 @@ fun DownloadScreen(
                 GroupTitle(title = "快捷下载姿势")
                 FlatCard {
                     ListRow(
-                        title = "在 X / INS / Reddit 点击「系统分享」",
+                        title = "在 X / INS / Threads / Reddit 点击「系统分享」",
                         subtitle = "面板中选择 Twitter Download，无需离开原应用即可滑出半屏下载卡直存相册",
                         leading = { IconTile(AppIcons.ExternalLink) }
                     )

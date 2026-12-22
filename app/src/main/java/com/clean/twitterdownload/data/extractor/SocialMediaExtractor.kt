@@ -39,9 +39,10 @@ class SocialMediaExtractor {
                 SocialPlatform.X -> TwitterNativeExtractor.extract(resolvedUrl, xCookie)
                 SocialPlatform.REDDIT -> RedditNativeExtractor.extract(resolvedUrl)
                 SocialPlatform.INSTAGRAM -> InstagramNativeExtractor.extract(resolvedUrl, insCookie)
+                SocialPlatform.THREADS -> ThreadsNativeExtractor.extract(resolvedUrl, insCookie)
                 SocialPlatform.UNKNOWN -> throw MediaExtractionException(
                     ExtractErrorKind.UNSUPPORTED_URL,
-                    "暂不支持该域名，仅支持 X (Twitter)、Instagram 与 Reddit"
+                    "暂不支持该域名，仅支持 X、Instagram、Threads 与 Reddit"
                 )
             }
         } catch (e: MediaExtractionException) {
@@ -65,7 +66,9 @@ class SocialMediaExtractor {
             lower.contains("://redd.it/") ||
             lower.contains("/s/") || // reddit mobile share link /r/.../s/xxxx
             lower.contains("instagr.am/") ||
-            lower.contains("instagram.com/share/")
+            lower.contains("instagram.com/share/") ||
+            lower.contains("threads.net/t/") ||
+            lower.contains("threads.com/t/")
         if (!isShort) return url
 
         return runCatching {
@@ -1078,6 +1081,289 @@ private object InstagramNativeExtractor {
                 suggestedFileName = "INS_${username}_${shortcode}_$index.jpg"
             )
         }
+    }
+}
+
+/**
+ * Threads (脆 - threads.com / threads.net) 免登录原生解析器：
+ * 通道 1（免登录主力）：请求帖子网页提取内置 <script type="application/json" data-sjs> 中的 thread_items JSON，
+ *   精准解析单视频多清晰度 (video_versions)、单图原画 (image_versions2) 与多图/视频混合轮播 (carousel_media)。
+ * 通道 2（免登录兜底）：请求 /embed 公开嵌入页提取媒体标签直链。
+ */
+private object ThreadsNativeExtractor {
+    private val postCodeRegex =
+        Regex("""threads\.(?:com|net)/(?:@[^/]+/post|post|t)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val sjsScriptRegex =
+        Regex("""<script\s+type="application/json"[^>]*data-sjs[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+
+    fun extract(url: String, insCookie: String): ExtractedPost {
+        val code = postCodeRegex.find(url)?.groupValues?.getOrNull(1)
+            ?: throw MediaExtractionException(ExtractErrorKind.UNSUPPORTED_URL, "无法从该 Threads 链接中识别帖子 ID")
+
+        // 1. 主通道：从 data-sjs SSR JSON 中提取完整 post 节点（完全免登录）
+        runCatching { extractFromSjsPage(url, code, insCookie) }
+            .getOrNull()?.let { return it }
+
+        // 2. 备用通道：从公开 /embed 页面提取图片与视频源
+        runCatching { extractFromEmbedPage(url, code) }
+            .getOrNull()?.let { return it }
+
+        throw MediaExtractionException(
+            kind = ExtractErrorKind.NO_MEDIA_FOUND,
+            message = "未能从该 Threads 帖子提取到视频或图片（请确认帖子包含媒体且为公开可见）"
+        )
+    }
+
+    private fun extractFromSjsPage(sourceUrl: String, code: String, insCookie: String): ExtractedPost {
+        val canonicalUrl = "https://www.threads.com/t/$code"
+        val reqBuilder = Request.Builder()
+            .url(canonicalUrl)
+            .header("User-Agent", NetworkClient.DESKTOP_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Dest", "document")
+            .get()
+
+        if (insCookie.contains("sessionid=")) {
+            reqBuilder.header("Cookie", insCookie)
+        }
+
+        val html = NetworkClient.okHttp.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) error("Threads HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+
+        val targetPostObj = sjsScriptRegex.findAll(html)
+            .map { it.groupValues[1] }
+            .filter { it.contains("\"thread_items\"") && it.contains(code) }
+            .firstNotNullOfOrNull { rawJson ->
+                runCatching { findTargetPostInJson(JSONObject(rawJson), code) }.getOrNull()
+            } ?: error("Target post JSON node not found in data-sjs")
+
+        val userObj = targetPostObj.optJSONObject("user")
+        val username = userObj?.optString("username")?.ifBlank { "threads" } ?: "threads"
+        val fullName = userObj?.optString("full_name")?.ifBlank { username } ?: username
+        val captionText = targetPostObj.optJSONObject("caption")?.optString("text").orEmpty()
+
+        val items = mutableListOf<ExtractedMediaItem>()
+        val carousel = targetPostObj.optJSONArray("carousel_media")
+        if (carousel != null && carousel.length() > 0) {
+            for (i in 0 until carousel.length()) {
+                val subNode = carousel.getJSONObject(i)
+                parseThreadsMediaNode(code, username, subNode, i + 1, carousel.length())?.let { items.add(it) }
+            }
+        } else {
+            parseThreadsMediaNode(code, username, targetPostObj, 1, 1)?.let { items.add(it) }
+        }
+
+        if (items.isEmpty()) {
+            throw MediaExtractionException(ExtractErrorKind.NO_MEDIA_FOUND, "该 Threads 帖子为纯文字串文，不包含视频或图片")
+        }
+
+        return ExtractedPost(
+            postId = code,
+            sourceUrl = sourceUrl,
+            platform = SocialPlatform.THREADS,
+            authorName = fullName,
+            authorHandle = "@$username",
+            textSnippet = captionText.ifBlank { "来自 @$username 的 Threads 串文" },
+            coverUrl = items.firstOrNull()?.thumbnailUrl,
+            items = items
+        )
+    }
+
+    private fun findTargetPostInJson(node: Any?, targetCode: String): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                if (node.optString("code") == targetCode &&
+                    (node.has("image_versions2") || node.has("video_versions") || node.has("carousel_media") || node.has("user"))
+                ) {
+                    return node
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    findTargetPostInJson(node.opt(k), targetCode)?.let { return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findTargetPostInJson(node.opt(i), targetCode)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseThreadsMediaNode(
+        code: String,
+        username: String,
+        mediaNode: JSONObject,
+        index: Int,
+        total: Int
+    ): ExtractedMediaItem? {
+        val origW = mediaNode.optInt("original_width", 0)
+        val origH = mediaNode.optInt("original_height", 0)
+
+        // 提取最高清封面/原图候选
+        val candidates = mediaNode.optJSONObject("image_versions2")?.optJSONArray("candidates")
+        var bestImageUrl: String? = null
+        var bestImgW = origW
+        var bestImgH = origH
+        if (candidates != null && candidates.length() > 0) {
+            var maxPixels = -1L
+            for (i in 0 until candidates.length()) {
+                val c = candidates.getJSONObject(i)
+                val url = c.optString("url")
+                if (url.isBlank()) continue
+                val w = c.optInt("width", 0)
+                val h = c.optInt("height", 0)
+                val px = if (w > 0 && h > 0) w.toLong() * h.toLong() else (1_000_000L - i)
+                if (px > maxPixels) {
+                    maxPixels = px
+                    bestImageUrl = url
+                    if (w > 0 && h > 0) {
+                        bestImgW = w
+                        bestImgH = h
+                    }
+                }
+            }
+        }
+
+        // 检查是否包含视频 (video_versions)
+        val videoVersions = mediaNode.optJSONArray("video_versions")
+        if (videoVersions != null && videoVersions.length() > 0) {
+            val variants = mutableListOf<VideoQualityOption>()
+            for (i in 0 until videoVersions.length()) {
+                val v = videoVersions.getJSONObject(i)
+                val vUrl = v.optString("url")
+                if (vUrl.isBlank()) continue
+                val w = v.optInt("width", origW)
+                val h = v.optInt("height", origH)
+                val shortSide = minOf(w, h).takeIf { it > 0 }
+                val label = when {
+                    shortSide != null -> "${shortSide}p"
+                    i == 0 -> "原画高清"
+                    else -> "标清 #$i"
+                }
+                variants.add(
+                    VideoQualityOption(
+                        label = label,
+                        width = w,
+                        height = h,
+                        bitrate = (w.toLong() * h.toLong()).coerceAtLeast((100 - i).toLong()),
+                        videoUrl = vUrl
+                    )
+                )
+            }
+            val sortedVariants = variants
+                .sortedByDescending { it.bitrate }
+                .distinctBy { it.label }
+
+            if (sortedVariants.isNotEmpty()) {
+                val dimStr = if (origW > 0 && origH > 0) "${origW}×${origH}" else sortedVariants.first().label
+                return ExtractedMediaItem(
+                    id = "${code}_th_vid_$index",
+                    index = index,
+                    title = if (total > 1) "串文视频 P$index" else "Threads 视频",
+                    kind = MediaKind.VIDEO,
+                    thumbnailUrl = bestImageUrl,
+                    subtitle = "$dimStr · MP4 原片",
+                    videoVariants = sortedVariants,
+                    suggestedFileName = "Threads_${username}_${code}_$index.mp4"
+                )
+            }
+        }
+
+        // 纯图片节点
+        if (!bestImageUrl.isNullOrBlank()) {
+            val dimStr = if (bestImgW > 0 && bestImgH > 0) "${bestImgW}×${bestImgH}" else "高清原图"
+            return ExtractedMediaItem(
+                id = "${code}_th_img_$index",
+                index = index,
+                title = if (total > 1) "串文图片 P$index" else "Threads 原图",
+                kind = MediaKind.IMAGE,
+                thumbnailUrl = bestImageUrl,
+                subtitle = dimStr,
+                directImageUrl = bestImageUrl,
+                suggestedFileName = "Threads_${username}_${code}_$index.jpg"
+            )
+        }
+        return null
+    }
+
+    private fun extractFromEmbedPage(sourceUrl: String, code: String): ExtractedPost {
+        val embedUrl = "https://www.threads.com/t/$code/embed"
+        val req = Request.Builder()
+            .url(embedUrl)
+            .header("User-Agent", NetworkClient.DESKTOP_UA)
+            .get()
+            .build()
+        val rawHtml = NetworkClient.okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Embed HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val html = rawHtml.replace("&amp;", "&").replace("""\/""", "/")
+        val username = Regex("""@([A-Za-z0-9._]+)""").find(html)?.groupValues?.getOrNull(1) ?: "threads"
+
+        val items = mutableListOf<ExtractedMediaItem>()
+        val videoUrls = Regex("""<source[^>]+src="(https://[^"]+\.mp4[^"]*)"|<video[^>]+src="(https://[^"]+)"""")
+            .findAll(html)
+            .map { it.groupValues[1].ifBlank { it.groupValues[2] } }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+
+        val imageUrls = Regex("""<img[^>]+src="(https://scontent[^"]+)"[^>]*>""")
+            .findAll(html)
+            .map { it.groupValues[1] }
+            .filterNot { it.contains("s150x150") || it.contains("p100x100") || it.contains("profile_pic") }
+            .distinct()
+            .toList()
+
+        videoUrls.forEachIndexed { idx, vUrl ->
+            items.add(
+                ExtractedMediaItem(
+                    id = "${code}_themb_vid_${idx + 1}",
+                    index = idx + 1,
+                    title = if (videoUrls.size > 1) "串文视频 P${idx + 1}" else "Threads 视频",
+                    kind = MediaKind.VIDEO,
+                    thumbnailUrl = imageUrls.getOrNull(idx) ?: imageUrls.firstOrNull(),
+                    subtitle = "MP4 直链",
+                    videoVariants = listOf(VideoQualityOption("原画", 0, 0, 0L, vUrl)),
+                    suggestedFileName = "Threads_${username}_${code}_${idx + 1}.mp4"
+                )
+            )
+        }
+        if (items.isEmpty()) {
+            imageUrls.forEachIndexed { idx, iUrl ->
+                items.add(
+                    ExtractedMediaItem(
+                        id = "${code}_themb_img_${idx + 1}",
+                        index = idx + 1,
+                        title = if (imageUrls.size > 1) "串文图片 P${idx + 1}" else "Threads 原图",
+                        kind = MediaKind.IMAGE,
+                        thumbnailUrl = iUrl,
+                        subtitle = "高清原图",
+                        directImageUrl = iUrl,
+                        suggestedFileName = "Threads_${username}_${code}_${idx + 1}.jpg"
+                    )
+                )
+            }
+        }
+
+        if (items.isEmpty()) error("No media in Threads embed")
+        return ExtractedPost(
+            postId = code,
+            sourceUrl = sourceUrl,
+            platform = SocialPlatform.THREADS,
+            authorName = username,
+            authorHandle = "@$username",
+            textSnippet = "Threads 串文 ($code)",
+            coverUrl = items.firstOrNull()?.thumbnailUrl,
+            items = items
+        )
     }
 }
 

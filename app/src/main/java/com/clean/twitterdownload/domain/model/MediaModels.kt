@@ -3,6 +3,7 @@ package com.clean.twitterdownload.domain.model
 enum class SocialPlatform(val label: String, val folderName: String) {
     X("X", "X"),
     INSTAGRAM("Instagram", "Instagram"),
+    THREADS("Threads", "Threads"),
     REDDIT("Reddit", "Reddit"),
     UNKNOWN("未知链接", "Other")
 }
@@ -99,6 +100,7 @@ object UrlDetector {
             lower.contains("x.com/") || lower.contains("twitter.com/") ||
                 lower.contains("t.co/") || lower.contains("fxtwitter.com/") ||
                 lower.contains("vxtwitter.com/") || lower.contains("fixupx.com/") -> SocialPlatform.X
+            lower.contains("threads.net/") || lower.contains("threads.com/") -> SocialPlatform.THREADS
             lower.contains("instagram.com/") || lower.contains("instagr.am/") -> SocialPlatform.INSTAGRAM
             lower.contains("reddit.com/") || lower.contains("redd.it/") -> SocialPlatform.REDDIT
             else -> SocialPlatform.UNKNOWN

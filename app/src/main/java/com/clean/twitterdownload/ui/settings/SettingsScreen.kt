@@ -99,7 +99,7 @@ fun SettingsScreen(
                 FlatCard {
                     ListRow(
                         title = "打开应用自动检查剪贴板",
-                        subtitle = "检测到 X / INS / Reddit 链接时自动填入输入框",
+                        subtitle = "检测到 X / INS / Threads / Reddit 链接时自动填入输入框",
                         leading = { IconTile(AppIcons.Clipboard) },
                         onClick = { onAutoClipboardChange(!prefs.autoCheckClipboard) },
                         trailing = {
@@ -163,8 +163,8 @@ fun SettingsScreen(
                     )
                     InsetDivider()
                     ListRow(
-                        title = "Instagram 本地凭据（可选）",
-                        subtitle = "公开帖子免登录直下；遇到 INS 强制登录墙或快拍时可在此登录",
+                        title = "Instagram / Threads 本地凭据（可选）",
+                        subtitle = "公开帖子免登录直下；遇到强制登录墙或快拍时可在此登录（双平台共用）",
                         leading = { IconTile(AppIcons.Key) },
                         onClick = { loginSheetPlatform = SocialPlatform.INSTAGRAM },
                         trailing = {

@@ -209,6 +209,7 @@ object MediaDownloadCenter {
         val referer = when (platform) {
             SocialPlatform.X -> "https://x.com/"
             SocialPlatform.INSTAGRAM -> "https://www.instagram.com/"
+            SocialPlatform.THREADS -> "https://www.threads.com/"
             SocialPlatform.REDDIT -> "https://www.reddit.com/"
             SocialPlatform.UNKNOWN -> url
         }
