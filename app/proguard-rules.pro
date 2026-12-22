@@ -1,3 +1,5 @@
 -keep class com.clean.twitterdownload.** { *; }
+-keep class * extends androidx.room.RoomDatabase { <init>(); *; }
+-keep class androidx.startup.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**

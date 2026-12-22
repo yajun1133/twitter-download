@@ -93,19 +93,25 @@ fun TwitterDownloadApp() {
         }
     }
 
-    // 回到前台时若开启了“自动检查剪贴板”，且剪贴板中有新的 X / INS / Reddit 链接，自动填入输入框
+    // 回到前台时：1. 自动清理系统相册中已被用户删除的媒体记录；2. 若开启了“自动检查剪贴板”，自动填入新链接
     DisposableEffect(lifecycleOwner, prefs.autoCheckClipboard) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && prefs.autoCheckClipboard) {
-                val clip = readClipboardText(context)
-                val detectedUrl = UrlDetector.extractFirstUrl(clip)
-                if (detectedUrl != null &&
-                    UrlDetector.detectPlatform(detectedUrl) != SocialPlatform.UNKNOWN &&
-                    detectedUrl != lastAutoFilledClip &&
-                    urlInput.isBlank()
-                ) {
-                    lastAutoFilledClip = detectedUrl
-                    urlInput = detectedUrl
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    repo.pruneDeletedMediaRecords()
+                    MediaDownloadCenter.pruneDeletedActiveTasks(context)
+                }
+                if (prefs.autoCheckClipboard) {
+                    val clip = readClipboardText(context)
+                    val detectedUrl = UrlDetector.extractFirstUrl(clip)
+                    if (detectedUrl != null &&
+                        UrlDetector.detectPlatform(detectedUrl) != SocialPlatform.UNKNOWN &&
+                        detectedUrl != lastAutoFilledClip &&
+                        urlInput.isBlank()
+                    ) {
+                        lastAutoFilledClip = detectedUrl
+                        urlInput = detectedUrl
+                    }
                 }
             }
         }
@@ -172,11 +178,32 @@ fun TwitterDownloadApp() {
                             Toast.LENGTH_SHORT
                         ).show()
                     },
-                    activeTasks = activeTasks
+                    activeTasks = activeTasks,
+                    onRemoveTask = { taskId ->
+                        MediaDownloadCenter.removeActiveTask(taskId)
+                        scope.launch { repo.removeRecord(taskId) }
+                    },
+                    onClearFinishedTasks = {
+                        MediaDownloadCenter.clearFinishedTasks()
+                    }
                 )
 
                 AppTab.GALLERY -> GalleryScreen(
-                    historyItems = history
+                    historyItems = history,
+                    onSyncWithSystemGallery = {
+                        scope.launch {
+                            repo.pruneDeletedMediaRecords()
+                            MediaDownloadCenter.pruneDeletedActiveTasks(context)
+                        }
+                    },
+                    onRemoveRecordOnly = { recordId ->
+                        MediaDownloadCenter.removeActiveTask(recordId)
+                        scope.launch { repo.removeRecord(recordId) }
+                    },
+                    onClearAllRecords = {
+                        MediaDownloadCenter.clearFinishedTasks()
+                        scope.launch { repo.clearAllRecords() }
+                    }
                 )
 
                 AppTab.SETTINGS -> SettingsScreen(

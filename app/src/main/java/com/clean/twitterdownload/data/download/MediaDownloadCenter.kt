@@ -45,6 +45,26 @@ object MediaDownloadCenter {
     private val _activeTasks = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val activeTasks: StateFlow<List<DownloadRecord>> = _activeTasks.asStateFlow()
 
+    fun removeActiveTask(id: String) {
+        _activeTasks.update { list -> list.filterNot { it.id == id } }
+    }
+
+    fun clearFinishedTasks() {
+        _activeTasks.update { list -> list.filter { !it.isFailed && it.progress < 1f } }
+    }
+
+    fun pruneDeletedActiveTasks(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            _activeTasks.update { list ->
+                list.filter { task ->
+                    if (task.progress < 1f || task.isFailed) true
+                    else com.clean.twitterdownload.data.local.isMediaStoreUriAlive(appContext, task.localUri)
+                }
+            }
+        }
+    }
+
     fun enqueuePostSelection(
         context: Context,
         post: ExtractedPost,

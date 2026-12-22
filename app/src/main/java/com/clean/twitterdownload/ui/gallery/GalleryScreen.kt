@@ -1,8 +1,17 @@
 package com.clean.twitterdownload.ui.gallery
 
+import android.app.Activity
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.text.format.DateUtils
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,16 +24,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,14 +60,21 @@ import com.clean.twitterdownload.ui.components.GroupTitle
 import com.clean.twitterdownload.ui.components.HidingTopBar
 import com.clean.twitterdownload.ui.components.LocalTabBarInset
 import com.clean.twitterdownload.ui.components.PageTopGap
+import com.clean.twitterdownload.ui.components.PillButton
 import com.clean.twitterdownload.ui.components.SegmentedControl
 import com.clean.twitterdownload.ui.home.openMediaUri
 import com.clean.twitterdownload.ui.icons.AppIcons
 import com.clean.twitterdownload.ui.theme.AppShapes
 import com.clean.twitterdownload.ui.theme.Ink
+import com.clean.twitterdownload.ui.theme.StatusError
 
 @Composable
-fun GalleryScreen(historyItems: List<DownloadRecord>) {
+fun GalleryScreen(
+    historyItems: List<DownloadRecord>,
+    onSyncWithSystemGallery: () -> Unit,
+    onRemoveRecordOnly: (String) -> Unit,
+    onClearAllRecords: () -> Unit
+) {
     val context = LocalContext.current
     val filters = listOf("全部", "X", "Instagram", "Reddit")
     var selectedFilter by remember { mutableIntStateOf(0) }
@@ -60,6 +83,28 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     val bottomInset = LocalTabBarInset.current
+
+    var pendingDeleteItem by remember { mutableStateOf<DownloadRecord?>(null) }
+    var pendingSystemDeleteId by remember { mutableStateOf<String?>(null) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
+    // 每次进入画廊页时自动巡检系统相册，把用户在系统相册已删掉的图片/视频记录自动清理
+    LaunchedEffect(Unit) {
+        onSyncWithSystemGallery()
+    }
+
+    val systemDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val targetId = pendingSystemDeleteId
+        pendingSystemDeleteId = null
+        if (result.resultCode == Activity.RESULT_OK && targetId != null) {
+            onRemoveRecordOnly(targetId)
+            Toast.makeText(context, "已从系统相册删除", Toast.LENGTH_SHORT).show()
+        } else {
+            onSyncWithSystemGallery()
+        }
+    }
 
     val filtered = remember(historyItems, selectedFilter) {
         when (selectedFilter) {
@@ -74,11 +119,19 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
         title = "画廊",
         scrolled = scrolled,
         trailing = {
-            Text(
-                text = "${filtered.size} 项已存相册",
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.secondary
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${filtered.size} 项",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.secondary
+                )
+                if (historyItems.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    PillButton("清空记录") {
+                        showClearAllDialog = true
+                    }
+                }
+            }
         },
         extra = {
             SegmentedControl(
@@ -122,7 +175,7 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
                                 color = Ink.primary
                             )
                             Text(
-                                text = "从 X、Instagram 或 Reddit 保存的视频与原图会归档在此处",
+                                text = "相册中已删除的媒体会自动从此处同步移除",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Ink.secondary,
                                 modifier = Modifier.padding(top = 4.dp)
@@ -132,7 +185,7 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
                 }
             } else {
                 item {
-                    GroupTitle(title = "点按卡片直接调用系统相册/播放器查看")
+                    GroupTitle(title = "点按播放 · 点右上角图标或长按可删除")
                 }
 
                 val rows = filtered.chunked(2)
@@ -148,6 +201,7 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
                                 onClick = {
                                     item.localUri?.let { openMediaUri(context, it, item.mimeType) }
                                 },
+                                onDeleteClick = { pendingDeleteItem = item },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -159,12 +213,112 @@ fun GalleryScreen(historyItems: List<DownloadRecord>) {
             }
         }
     }
+
+    // 单项删除对话框：提供“同时删除相册原文件”与“仅移除记录”两个清晰选项
+    pendingDeleteItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text("删除该项目", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Text(
+                    "你可以仅移除本应用内的历史记录，或同时把该文件从手机系统相册中删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.secondary
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onRemoveRecordOnly(item.id)
+                            pendingDeleteItem = null
+                        }
+                    ) {
+                        Text("仅移除记录", color = Ink.primary)
+                    }
+                    TextButton(
+                        onClick = {
+                            pendingDeleteItem = null
+                            val uriStr = item.localUri
+                            if (uriStr.isNullOrBlank()) {
+                                onRemoveRecordOnly(item.id)
+                                return@TextButton
+                            }
+                            val uri = Uri.parse(uriStr)
+                            val deletedDirectly = runCatching {
+                                context.contentResolver.delete(uri, null, null) > 0
+                            }.getOrDefault(false)
+
+                            if (deletedDirectly) {
+                                onRemoveRecordOnly(item.id)
+                                Toast.makeText(context, "已从系统相册彻底删除", Toast.LENGTH_SHORT).show()
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                runCatching {
+                                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                                    pendingSystemDeleteId = item.id
+                                    systemDeleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                }.onFailure {
+                                    onRemoveRecordOnly(item.id)
+                                }
+                            } else {
+                                onRemoveRecordOnly(item.id)
+                            }
+                        }
+                    ) {
+                        Text("同时删相册文件", color = StatusError, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("取消", color = Ink.secondary)
+                }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text("清空全部下载记录？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Text(
+                    "将清空应用内的所有历史记录列表（已保存在手机系统相册里的视频和图片不会被删除）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.secondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllDialog = false
+                        onClearAllRecords()
+                    }
+                ) {
+                    Text("清空记录", color = StatusError, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("取消", color = Ink.secondary)
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryMediaCard(
     item: DownloadRecord,
     onClick: () -> Unit,
+    onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isVideo = item.mimeType.startsWith("video/")
@@ -188,7 +342,10 @@ private fun GalleryMediaCard(
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier
             .clip(AppShapes.Card)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onDeleteClick
+            )
     ) {
         Column(Modifier.padding(10.dp)) {
             Box(
@@ -220,6 +377,25 @@ private fun GalleryMediaCard(
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
+                }
+
+                // 右上角克制删除小圆钮
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.48f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(26.dp)
+                ) {
+                    IconButton(onClick = onDeleteClick, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = AppIcons.Trash,
+                            contentDescription = "删除",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
                 if (isVideo) {

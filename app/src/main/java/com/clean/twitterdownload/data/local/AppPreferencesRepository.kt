@@ -95,6 +95,33 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun clearAllRecords() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.HISTORY_JSON] = "[]"
+        }
+    }
+
+    /**
+     * 自动同步系统相册状态：若用户在手机系统相册/文件管理中已删除该图片或视频（或者移入回收站），
+     * 自动清理对应的失效下载记录，返回被清理的 ID 集合。
+     */
+    suspend fun pruneDeletedMediaRecords(): Set<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val removedIds = mutableSetOf<String>()
+        context.dataStore.edit { prefs ->
+            val current = parseHistoryJson(prefs[Keys.HISTORY_JSON].orEmpty())
+            if (current.isEmpty()) return@edit
+            val alive = current.filter { rec ->
+                val exists = isMediaStoreUriAlive(context, rec.localUri)
+                if (!exists) removedIds.add(rec.id)
+                exists
+            }
+            if (removedIds.isNotEmpty()) {
+                prefs[Keys.HISTORY_JSON] = encodeHistoryJson(alive)
+            }
+        }
+        removedIds
+    }
+
     private fun parseHistoryJson(raw: String): List<DownloadRecord> {
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -147,6 +174,28 @@ class AppPreferencesRepository(private val context: Context) {
         }
         return arr.toString()
     }
+}
+
+fun isMediaStoreUriAlive(context: Context, uriString: String?): Boolean {
+    if (uriString.isNullOrBlank()) return false
+    return runCatching {
+        val uri = android.net.Uri.parse(uriString)
+        val projection = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            arrayOf(android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.IS_TRASHED)
+        } else {
+            arrayOf(android.provider.MediaStore.MediaColumns._ID)
+        }
+        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@runCatching false
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val trashIdx = cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.IS_TRASHED)
+                if (trashIdx >= 0 && cursor.getInt(trashIdx) == 1) {
+                    return@runCatching false
+                }
+            }
+            true
+        } ?: false
+    }.getOrDefault(false)
 }
 
 object NetworkClient {

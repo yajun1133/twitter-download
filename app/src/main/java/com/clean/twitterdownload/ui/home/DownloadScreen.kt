@@ -80,7 +80,9 @@ fun DownloadScreen(
     onParseClick: (String) -> Unit,
     onToggleItem: (String) -> Unit,
     onEnqueueDownload: (Int) -> Unit,
-    activeTasks: List<DownloadRecord>
+    activeTasks: List<DownloadRecord>,
+    onRemoveTask: (String) -> Unit,
+    onClearFinishedTasks: () -> Unit
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -317,17 +319,18 @@ fun DownloadScreen(
                 }
             }
 
-            // 3. 实时下载传输队列（点击已完成项直接打开相册原片）
+            // 3. 实时下载传输队列（点击已完成项直接打开相册原片，支持单条移除与一键清理已完成）
             if (activeTasks.isNotEmpty()) {
                 item {
+                    val hasFinished = activeTasks.any { it.isFailed || it.progress >= 1f }
                     GroupTitle(
                         title = "本次下载任务 · ${activeTasks.size}",
                         trailing = {
-                            Text(
-                                text = "点按已完成项可直接打开",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Ink.tertiary
-                            )
+                            if (hasFinished) {
+                                PillButton("清除已完成") {
+                                    onClearFinishedTasks()
+                                }
+                            }
                         }
                     )
                     FlatCard {
@@ -358,6 +361,20 @@ fun DownloadScreen(
                                                 else -> AccentBlue
                                             }
                                         )
+                                        if (task.isFailed || task.progress >= 1f) {
+                                            Spacer(Modifier.width(4.dp))
+                                            IconButton(
+                                                onClick = { onRemoveTask(task.id) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = AppIcons.Close,
+                                                    contentDescription = "移除记录",
+                                                    tint = Ink.tertiary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 )
                                 if (!task.isFailed && task.progress < 1f) {
