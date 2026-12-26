@@ -5,14 +5,13 @@ package com.clean.twitterdownload.ui.components
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -43,6 +41,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,11 +65,18 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -79,6 +86,9 @@ import androidx.compose.ui.unit.sp
 import com.clean.twitterdownload.ui.icons.AppIcons
 import com.clean.twitterdownload.ui.theme.Ink
 import com.clean.twitterdownload.ui.theme.LocalAppIsDark
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class AppTab(val title: String, val icon: ImageVector) {
     DOWNLOAD("下载", AppIcons.Download),
@@ -174,14 +184,27 @@ private fun GlassTabBar(
         1f to Color.White.copy(alpha = if (dark) 0.26f else 0.85f)
     )
 
-    val press = remember { MutableInteractionSource() }
-    val pressed by press.collectIsPressedAsState()
+    var isBarPressed by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var hoveredIndex by remember { mutableIntStateOf(selected.ordinal) }
+    LaunchedEffect(selected, isDragging) {
+        if (!isDragging) hoveredIndex = selected.ordinal
+    }
+
     val sink by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
+        targetValue = when {
+            isDragging -> 0.985f
+            isBarPressed -> 0.97f
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "barPress"
     )
     val haptics = LocalHapticFeedback.current
+    val viewConfig = LocalViewConfiguration.current
+    val scope = rememberCoroutineScope()
+    val currentSelected by rememberUpdatedState(selected)
+    val currentOnSelect by rememberUpdatedState(onSelect)
 
     BoxWithConstraints(
         modifier
@@ -244,78 +267,254 @@ private fun GlassTabBar(
             .padding(BAR_PADDING)
             .selectableGroup()
     ) {
-        val width = maxWidth / AppTab.entries.size
-        var from by remember { mutableIntStateOf(selected.ordinal) }
-        val forward = selected.ordinal >= from
-        LaunchedEffect(selected) { from = selected.ordinal }
+        val tabs = AppTab.entries
+        val tabCount = tabs.size
+        val totalWidthPx = with(density) { maxWidth.toPx() }
+        val tabWidthPx = totalWidthPx / tabCount
+        val maxLeftPx = (totalWidthPx - tabWidthPx).coerceAtLeast(0f)
 
-        val lead = spring<Dp>(dampingRatio = 0.82f, stiffness = 700f)
-        val trail = spring<Dp>(dampingRatio = 0.72f, stiffness = 230f)
-        val left by animateDpAsState(width * selected.ordinal, if (forward) trail else lead, label = "pillLeft")
-        val right by animateDpAsState(width * (selected.ordinal + 1), if (forward) lead else trail, label = "pillRight")
+        val pillLeft = remember { Animatable(selected.ordinal * tabWidthPx) }
+        val pillRight = remember { Animatable((selected.ordinal + 1) * tabWidthPx) }
+        var initialized by remember { mutableStateOf(false) }
+        var lastSettledIndex by remember { mutableIntStateOf(selected.ordinal) }
+
+        LaunchedEffect(tabWidthPx) {
+            if (!initialized && tabWidthPx > 0f) {
+                pillLeft.snapTo(selected.ordinal * tabWidthPx)
+                pillRight.snapTo((selected.ordinal + 1) * tabWidthPx)
+                initialized = true
+            }
+        }
+
+        // 非拖动状态（轻点切换或松手吸附）使用水滴前沿/后沿弹性动画
+        LaunchedEffect(selected, isDragging, tabWidthPx) {
+            if (!initialized || isDragging || tabWidthPx <= 0f) return@LaunchedEffect
+            val targetLeft = selected.ordinal * tabWidthPx
+            val targetRight = (selected.ordinal + 1) * tabWidthPx
+            val forward = selected.ordinal >= lastSettledIndex
+            lastSettledIndex = selected.ordinal
+
+            val lead = spring<Float>(dampingRatio = 0.82f, stiffness = 700f)
+            val trail = spring<Float>(dampingRatio = 0.72f, stiffness = 230f)
+            launch { pillLeft.animateTo(targetLeft, if (forward) trail else lead) }
+            launch { pillRight.animateTo(targetRight, if (forward) lead else trail) }
+        }
+
+        val pillScaleX by animateFloatAsState(
+            targetValue = if (isDragging) 1.03f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+            label = "pillScaleX"
+        )
+        val pillScaleY by animateFloatAsState(
+            targetValue = if (isDragging) 1.07f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+            label = "pillScaleY"
+        )
+        val pillFillAlpha by animateFloatAsState(
+            targetValue = when {
+                dark && isDragging -> 0.21f
+                dark -> 0.14f
+                isDragging -> 0.095f
+                else -> 0.055f
+            },
+            animationSpec = tween(140),
+            label = "pillAlpha"
+        )
 
         Box(
             Modifier
-                .offset(x = left)
-                .width((right - left).coerceAtLeast(0.dp))
-                .fillMaxHeight()
-                .clip(CircleShape)
-                .background(if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.055f))
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (dark) 0.22f else 0.9f),
-                            Color.White.copy(alpha = if (dark) 0.04f else 0.3f)
-                        )
-                    ),
-                    shape = CircleShape
-                )
-        )
+                .fillMaxSize()
+                .pointerInput(tabCount, totalWidthPx) {
+                    if (tabWidthPx <= 0f) return@pointerInput
+                    val dragThresholdPx = (viewConfig.touchSlop * 0.5f).coerceAtLeast(10f)
+                    val longPressTimeoutMs = 180L
+                    val overscrollLimitPx = tabWidthPx * 0.08f
 
-        Row(Modifier.fillMaxSize()) {
-            AppTab.entries.forEach { tab ->
-                val chosen = tab == selected
-                val color by animateColorAsState(if (chosen) Ink.primary else Ink.secondary, label = "tabColor")
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .selectable(
-                            selected = chosen,
-                            role = Role.Tab,
-                            interactionSource = press,
-                            indication = null
-                        ) {
-                            if (!chosen) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(tab)
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    val pop = remember { Animatable(1f) }
-                    LaunchedEffect(chosen) {
-                        if (chosen) {
-                            pop.animateTo(1.16f, tween(90))
-                            pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 500f))
+                    fun applyRubberBand(rawLeft: Float): Float = when {
+                        rawLeft < 0f -> (rawLeft * 0.14f).coerceAtLeast(-overscrollLimitPx)
+                        rawLeft > maxLeftPx -> (maxLeftPx + (rawLeft - maxLeftPx) * 0.14f)
+                            .coerceAtMost(maxLeftPx + overscrollLimitPx)
+                        else -> rawLeft
+                    }
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        isBarPressed = true
+                        val downX = down.position.x
+                        val downTime = System.currentTimeMillis()
+
+                        // 若手指落在当前选中胶囊内，保持相对抓握偏移以实现 1:1 零跳变拖动；
+                        // 若落在其他 Tab 上，长按或开始拖动时让胶囊顺滑居中跟手。
+                        val currentLeft = pillLeft.value
+                        val currentRight = pillRight.value
+                        val grabOffset = if (downX in currentLeft..currentRight) {
+                            downX - currentLeft
+                        } else {
+                            tabWidthPx * 0.5f
+                        }
+
+                        var dragging = false
+                        var currentHover = currentSelected.ordinal
+
+                        fun updateDraggedPill(fingerX: Float, smoothGlide: Boolean) {
+                            val targetLeft = applyRubberBand(fingerX - grabOffset)
+                            val targetRight = targetLeft + tabWidthPx
+                            val center = targetLeft + tabWidthPx * 0.5f
+                            val nextIndex = (center / tabWidthPx).toInt().coerceIn(0, tabCount - 1)
+                            if (nextIndex != currentHover) {
+                                currentHover = nextIndex
+                                hoveredIndex = nextIndex
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            scope.launch {
+                                if (smoothGlide) {
+                                    val glide = spring<Float>(dampingRatio = 0.85f, stiffness = 1400f)
+                                    launch { pillLeft.animateTo(targetLeft, glide) }
+                                    launch { pillRight.animateTo(targetRight, glide) }
+                                } else {
+                                    pillLeft.snapTo(targetLeft)
+                                    pillRight.snapTo(targetRight)
+                                }
+                            }
+                        }
+
+                        try {
+                            while (true) {
+                                if (!dragging) {
+                                    val elapsed = System.currentTimeMillis() - downTime
+                                    val remaining = (longPressTimeoutMs - elapsed).coerceAtLeast(1L)
+                                    val event = withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                    if (event == null) {
+                                        // 长按达到阈值，进入跟手拖动状态并给出微震动提示
+                                        dragging = true
+                                        isDragging = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        updateDraggedPill(downX, smoothGlide = true)
+                                        continue
+                                    }
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: break
+                                    if (!change.pressed) {
+                                        // 普通轻点切换 Tab
+                                        val tappedIndex = (change.position.x / tabWidthPx)
+                                            .toInt()
+                                            .coerceIn(0, tabCount - 1)
+                                        val targetTab = tabs[tappedIndex]
+                                        if (targetTab != currentSelected) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            currentOnSelect(targetTab)
+                                        }
+                                        break
+                                    }
+                                    if (abs(change.position.x - downX) >= dragThresholdPx) {
+                                        // 横向滑动超过阈值，直接进入跟手拖动状态
+                                        dragging = true
+                                        isDragging = true
+                                        change.consume()
+                                        updateDraggedPill(change.position.x, smoothGlide = false)
+                                    }
+                                } else {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: break
+                                    if (!change.pressed) {
+                                        // 松手：切换到当前悬浮所在的 Tab，由 LaunchedEffect 弹性吸附
+                                        val finalTab = tabs[currentHover]
+                                        if (finalTab != currentSelected) {
+                                            currentOnSelect(finalTab)
+                                        }
+                                        break
+                                    }
+                                    if (change.positionChange() != Offset.Zero) {
+                                        change.consume()
+                                        updateDraggedPill(change.position.x, smoothGlide = false)
+                                    }
+                                }
+                            }
+                        } finally {
+                            isBarPressed = false
+                            isDragging = false
                         }
                     }
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.title,
-                        tint = color,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                }
+        ) {
+            val pillLeftPx = pillLeft.value
+            val pillWidthDp = with(density) { (pillRight.value - pillLeftPx).coerceAtLeast(0f).toDp() }
+
+            Box(
+                Modifier
+                    .offset { IntOffset(pillLeftPx.roundToInt(), 0) }
+                    .width(pillWidthDp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        scaleX = pillScaleX
+                        scaleY = pillScaleY
+                    }
+                    .clip(CircleShape)
+                    .background(if (dark) Color.White.copy(alpha = pillFillAlpha) else Color.Black.copy(alpha = pillFillAlpha))
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (dark) 0.22f else 0.9f),
+                                Color.White.copy(alpha = if (dark) 0.04f else 0.3f)
+                            )
+                        ),
+                        shape = CircleShape
                     )
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp),
-                        fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
-                        color = color,
-                        modifier = Modifier.padding(top = 2.dp)
+            )
+
+            Row(Modifier.fillMaxSize()) {
+                tabs.forEach { tab ->
+                    val activeIndex = if (isDragging) hoveredIndex else selected.ordinal
+                    val highlighted = tab.ordinal == activeIndex
+                    val chosen = tab == selected
+                    val color by animateColorAsState(
+                        if (highlighted) Ink.primary else Ink.secondary,
+                        label = "tabColor"
                     )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .semantics {
+                                role = Role.Tab
+                                this.selected = chosen
+                                onClick {
+                                    if (!chosen) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onSelect(tab)
+                                    true
+                                }
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        val pop = remember { Animatable(1f) }
+                        LaunchedEffect(chosen) {
+                            if (chosen) {
+                                pop.animateTo(1.16f, tween(90))
+                                pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 500f))
+                            }
+                        }
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.title,
+                            tint = color,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                        )
+                        Text(
+                            text = tab.title,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp),
+                            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                            color = color,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
                 }
             }
         }

@@ -29,3 +29,9 @@ app/debug/
 
 # Local WorkBuddy workspace data
 .workbuddy/
+
+# Local AI agent rules, skills & planning/reference docs (keep locally, do not upload)
+AGENTS.md
+.agents/
+PROJECT_PLAN.md
+docs/
